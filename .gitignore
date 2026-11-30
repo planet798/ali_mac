@@ -1,0 +1,11 @@
+/data/
+/results/
+/reference/PyMAL/
+/docs/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.pkl
+*.parquet
+*.pt
+*.ckpt

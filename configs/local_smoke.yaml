@@ -1,0 +1,13 @@
+parquet_paths:
+  - data/train/train-19.parquet
+batch_size: 2048
+max_batches: 5
+encoder:
+  mode: hash
+  hash_buckets:
+    ad_feat0: 65536
+    context_feat0: 65536
+    ad_feat2: 32768
+embedding_dim: 16
+learning_rate: 0.001
+seed: 2026

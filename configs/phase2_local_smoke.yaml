@@ -1,0 +1,23 @@
+encoder:
+  mode: hash
+  hash_buckets:
+    ad_feat0: 65536
+    context_feat0: 65536
+    ad_feat2: 32768
+encoded_dir: results/tmp_phase2_smoke
+train_shards: [train-19.parquet]
+val_shards: [train-19.parquet]
+test_shards: []
+model: MoAE
+main_view: last
+aux_views: [first, mta, linear, cartesian]
+hidden_dim: 16
+batch_size: 2048
+max_train_batches: 5
+val_skip_batches: 5
+max_val_batches: 5
+lr: 4.0e-3
+lamda: 0.30
+seed: 2026
+amp: false
+log_every: 5

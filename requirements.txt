@@ -1,0 +1,12 @@
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.11.0+cu126
+numpy==2.2.6
+pandas==2.3.3
+pyarrow==22.0.0
+scikit-learn==1.7.2
+huggingface_hub==1.1.7
+tensorboard==2.20.0
+PyYAML==6.0.3
+psutil==7.1.3
+pytest==8.4.2
+tqdm==4.67.1

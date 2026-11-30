@@ -1,0 +1,8 @@
+pyarrow
+pyyaml
+psutil
+huggingface_hub
+tensorboard
+scikit-learn
+tqdm
+pytest

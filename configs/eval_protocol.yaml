@@ -1,0 +1,56 @@
+seed: 2026
+multi_seed_verification: "Repeat key improvements with the same predeclared seeds for baseline and candidate. Report mean and standard deviation."
+
+targets:
+  primary: last
+  secondary: [mta, first]
+  binary_label: "attribution_weight > 0"
+
+metrics:
+  primary_ranking: [gauc, auc]
+  secondary_calibration: [logloss, pcoc, qece, ece]
+  report_coverage: [valid_users, valid_clicks, num_samples, pos_rate, pred_mean]
+  gauc_weighting: "Total clicks per user with both binary classes"
+  calibration_bins: 15
+  logloss_eps: 1.0e-7
+
+test_freeze:
+  path: data/test/test.parquet
+  day: 21
+  phase1_use: "Aggregate integrity and distribution-drift checks only"
+  tuning_split: data/train/train-19.parquet
+  prohibited_uses: [feature_selection, threshold_tuning, hyperparameter_tuning, calibration_fitting, checkpoint_selection]
+  final_evaluation: "Lock features, model, hyperparameters, thresholds and evaluation choices on validation before scoring frozen test."
+
+regimes:
+  local_smoke:
+    purpose: debug_only
+    source: data/train/train-19.parquet
+    scope: slices_only
+    test: null
+  slice_7d:
+    purpose: colab_iteration
+    train_shards: [train-12, train-13, train-14, train-15, train-16, train-17, train-18]
+    train_days: 7
+    shard_order: chronological
+    epochs: 1
+    validation_shard: train-19
+    validation_day: 20
+    frozen_test_shard: test
+  full_21d:
+    purpose: final_cloud_gpu_benchmark
+    train_shards: [train-00, train-01, train-02, train-03, train-04, train-05, train-06, train-07, train-08, train-09, train-10, train-11, train-12, train-13, train-14, train-15, train-16, train-17, train-18]
+    train_days: 19
+    shard_order: chronological
+    epochs: 1
+    validation_shard: train-19
+    validation_day: 20
+    frozen_test_shard: test
+    official_comparison:
+      train_first_shard: train-00
+      train_last_shard: train-19
+      train_days: 20
+      shard_order: chronological
+      epochs: 1
+      frozen_test_shard: test
+      run_only_after: "All choices are locked using validation performance on train-19. Refit with fixed settings and include train-19 once."

@@ -1,0 +1,34 @@
+encoder:
+  mode: hash
+  hash_buckets:
+    ad_feat0: 2097152
+    context_feat0: 2097152
+    ad_feat2: 524288
+    ad_feat1: 32768
+    ad_feat3: 4096
+    ad_feat4: 4096
+    ad_feat5: 4096
+    context_feat1: 4096
+    context_feat2: 4096
+    context_feat3: 4096
+    user_feat0: 4096
+    user_feat1: 4096
+    user_feat2: 4096
+    user_feat3: 4096
+    user_feat4: 4096
+    user_feat5: 4096
+encoded_dir: data/encoded/slice_7d
+train_shards: [train-12.parquet, train-13.parquet, train-14.parquet, train-15.parquet,
+               train-16.parquet, train-17.parquet, train-18.parquet]
+val_shards: [train-19.parquet]
+test_shards: [frozen/test.parquet]
+model: MoAE
+main_view: last
+aux_views: [first, mta, linear, cartesian]
+hidden_dim: 16
+batch_size: 4096
+lr: 4.0e-3
+lamda: 0.30
+seed: 2026
+amp: true
+save_ckpt: true

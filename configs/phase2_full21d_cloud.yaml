@@ -1,0 +1,22 @@
+encoder:
+  mode: vocab
+  vocab_dir: data/vocabs
+encoded_dir: data/encoded/full_21d
+train_shards: [train-00.parquet, train-01.parquet, train-02.parquet, train-03.parquet,
+               train-04.parquet, train-05.parquet, train-06.parquet, train-07.parquet,
+               train-08.parquet, train-09.parquet, train-10.parquet, train-11.parquet,
+               train-12.parquet, train-13.parquet, train-14.parquet, train-15.parquet,
+               train-16.parquet, train-17.parquet, train-18.parquet]
+val_shards: [train-19.parquet]
+test_shards: [frozen/test.parquet]
+allow_official_refit: true
+model: MoAE
+main_view: last
+aux_views: [first, mta, linear, cartesian]
+hidden_dim: 16
+batch_size: 4096
+lr: 4.0e-3
+lamda: 0.30
+seed: 2026
+amp: true
+save_ckpt: true
