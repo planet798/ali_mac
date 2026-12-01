@@ -1,4 +1,4 @@
-"""Train a PyMAL baseline on encoded shards or score a locked checkpoint."""
+"""Train a MAC model on encoded shards or score a locked checkpoint."""
 
 import argparse
 import json
@@ -17,9 +17,11 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from src.data.encoded_dataset import MACEncodedDataset
-from src.data.schema import LABEL_COLS
+from src.data.schema import CAT_VIEW_CLASSES, LABEL_COLS
 from src.models import MODEL_REGISTRY, build_model
-from src.training.trainer import MALTrainer, evaluate, peak_memory, set_seed
+from src.models.improved import GatedMoAE, ImprovedMoAE, MODEL_DEFAULTS
+from src.training.losses import WEIGHT_MODES
+from src.training.trainer import LR_SCHEDULES, MALTrainer, evaluate, peak_memory, set_seed
 
 RESULTS_DIR = ROOT / "results"
 DEFAULTS = {
@@ -29,8 +31,12 @@ DEFAULTS = {
     "max_train_batches": None, "max_val_batches": None, "val_skip_batches": 0,
     "run_name": None, "save_ckpt": False, "allow_official_refit": False,
     "emb_lr_mult": 10.0, "warmup_ratio": 0.05, "log_every": 100, "device": "cuda",
+    "lr_schedule": "constant", "min_lr_ratio": 0.05, "weight_mode": "none", "save_val_preds": False,
+    **MODEL_DEFAULTS,
 }
 MODEL_KEYS = ("model", "hidden_dim", "main_view", "aux_views")
+PHASE3_BOOLEAN_KEYS = ("save_val_preds", *(key for key, value in MODEL_DEFAULTS.items() if type(value) is bool))
+AUX_VIEWS = (*LABEL_COLS, *CAT_VIEW_CLASSES)
 
 
 def parse_args(argv=None):
@@ -40,7 +46,7 @@ def parse_args(argv=None):
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--model", choices=MODEL_REGISTRY)
     parser.add_argument("--main-view", choices=LABEL_COLS)
-    parser.add_argument("--aux-views", nargs="*", choices=[*LABEL_COLS, "cartesian"])
+    parser.add_argument("--aux-views", nargs="*", choices=AUX_VIEWS)
     parser.add_argument("--lr", type=float)
     parser.add_argument("--lamda", type=float)
     parser.add_argument("--batch-size", type=int)
@@ -52,6 +58,13 @@ def parse_args(argv=None):
     parser.add_argument("--run-name")
     parser.add_argument("--results-dir", type=Path, help="Write results outside the default results directory")
     parser.add_argument("--save-ckpt", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--lr-schedule", choices=LR_SCHEDULES)
+    parser.add_argument("--min-lr-ratio", type=float)
+    parser.add_argument("--weight-mode", choices=WEIGHT_MODES)
+    parser.add_argument("--dcn-layers", type=int)
+    parser.add_argument("--dcn-rank", type=int)
+    for key in PHASE3_BOOLEAN_KEYS:
+        parser.add_argument("--" + key.replace("_", "-"), action=argparse.BooleanOptionalAction)
     parser.add_argument("--eval-test", action="store_true", default=False)
     parser.add_argument("--confirm-frozen-test", action="store_true", default=False)
     parser.add_argument("--checkpoint", type=Path)
@@ -77,16 +90,20 @@ def load_config(path, overrides, parser):
     }
     if unknown:
         parser.error(f"Unknown config keys: {', '.join(sorted(unknown))}")
-    if "deterministic" in settings and type(settings["deterministic"]) is not bool:
-        parser.error("deterministic must be a boolean")
+    for key in ("deterministic", *PHASE3_BOOLEAN_KEYS):
+        if key in settings and type(settings[key]) is not bool:
+            parser.error(f"{key} must be a boolean")
     config = DEFAULTS | settings | overrides
     if config["model"] not in MODEL_REGISTRY or config["main_view"] not in LABEL_COLS:
         parser.error("Invalid model or main_view")
-    if not MODEL_REGISTRY[config["model"]].supports_aux_views:
+    model_cls = MODEL_REGISTRY[config["model"]]
+    if model_cls is GatedMoAE and "use_gated_fusion" not in settings and "use_gated_fusion" not in overrides:
+        config["use_gated_fusion"] = True
+    if not model_cls.supports_aux_views:
         config["aux_views"] = []
     views = config["aux_views"]
     if (
-        not isinstance(views, list) or any(view not in (*LABEL_COLS, "cartesian") for view in views)
+        not isinstance(views, list) or any(view not in AUX_VIEWS for view in views)
         or len(set(views)) != len(views) or config["main_view"] in views
     ):
         parser.error("aux_views must be unique valid views and exclude main_view")
@@ -100,6 +117,21 @@ def load_config(path, overrides, parser):
         parser.error("encoded_dir is required")
     if config["run_name"] is not None and not re.fullmatch(r"[A-Za-z0-9_-]+", config["run_name"]):
         parser.error("run_name may contain only letters, digits, underscores and hyphens")
+    for key, choices in (("lr_schedule", LR_SCHEDULES), ("weight_mode", WEIGHT_MODES)):
+        if config[key] not in choices:
+            parser.error(f"{key} must be one of {', '.join(choices)}")
+    ratio = config["min_lr_ratio"]
+    if type(ratio) not in (int, float) or not 0 <= ratio <= 1:
+        parser.error("min_lr_ratio must be a number between 0 and 1")
+    for key, minimum in (("dcn_layers", 0), ("dcn_rank", 1)):
+        if type(config[key]) is not int or config[key] < minimum:
+            parser.error(f"{key} must be an integer >= {minimum}")
+    if not issubclass(model_cls, ImprovedMoAE) and any(config[key] != value for key, value in MODEL_DEFAULTS.items()):
+        parser.error("Phase 3 model flags require ImprovedMoAE or GatedMoAE")
+    if config["stop_grad_aux"] and not config["use_gated_fusion"]:
+        parser.error("stop_grad_aux requires gated fusion")
+    if config["save_val_preds"] and "last" not in (config["main_view"], *views):
+        parser.error("save_val_preds requires a last-click tower")
     return config
 
 
@@ -180,7 +212,8 @@ def run(config, *, official_refit=False, checkpoint_path=None, results_dir=None)
     set_seed(config["seed"], deterministic=config["deterministic"])
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
-    model_config = {key: config[key] for key in MODEL_KEYS}
+    model_keys = (*MODEL_KEYS, *MODEL_DEFAULTS) if issubclass(MODEL_REGISTRY[config["model"]], ImprovedMoAE) else MODEL_KEYS
+    model_config = {key: config[key] for key in model_keys}
     model_args = {key: value for key, value in model_config.items() if key != "model"}
     with torch.device(device):
         model = build_model(config["model"], encoding["vocab_sizes"], **model_args)
@@ -195,6 +228,7 @@ def run(config, *, official_refit=False, checkpoint_path=None, results_dir=None)
     experiment_dir = results_dir / "experiments" / run_name
     experiment_dir.mkdir(parents=True, exist_ok=False)
     run_config = config | {
+        "model_config": model_config,
         "run_name": run_name, "encoding": encoding, "official_refit": official_refit,
         "checkpoint": str(checkpoint_path) if checkpoint_path is not None else None,
     }
@@ -207,14 +241,20 @@ def run(config, *, official_refit=False, checkpoint_path=None, results_dir=None)
             trainer = MALTrainer(
                 model, device, writer, **{
                     key: config[key]
-                    for key in ("lr", "lamda", "amp", "emb_lr_mult", "warmup_ratio", "log_every")
+                    for key in (
+                        "lr", "lamda", "amp", "emb_lr_mult", "warmup_ratio", "log_every",
+                        "lr_schedule", "min_lr_ratio", "weight_mode",
+                    )
                 },
             )
             metrics["train"] = trainer.train(train)
             eval_split, eval_data = "validation", val
         if eval_data is not None:
             eval_started = perf_counter()
-            metrics[eval_split] = evaluate(model, eval_data, device, config["amp"])
+            predictions_path = experiment_dir / "val_preds.npz" if (
+                config["save_val_preds"] and eval_split == "validation"
+            ) else None
+            metrics[eval_split] = evaluate(model, eval_data, device, config["amp"], predictions_path=predictions_path)
             metrics[f"{eval_split}_seconds"] = perf_counter() - eval_started
             for view, scores in metrics[eval_split].items():
                 for name, value in scores.items():

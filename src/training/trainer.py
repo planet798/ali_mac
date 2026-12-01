@@ -1,5 +1,6 @@
-"""Chronological one-epoch training and full-split metrics for Phase 2."""
+"""Chronological one-epoch training and full-split metrics."""
 
+import math
 import os
 import random
 from time import perf_counter
@@ -7,14 +8,16 @@ from time import perf_counter
 import numpy as np
 import psutil
 import torch
-from torch.optim.lr_scheduler import ConstantLR, LinearLR, SequentialLR
+from torch.optim.lr_scheduler import ConstantLR, LambdaLR, LinearLR, SequentialLR
 
+from src.data.schema import CAT_VIEW_CLASSES
 from src.eval.metrics import evaluate_predictions
 
-from .losses import compute_mal_loss
+from .losses import build_sample_weights, compute_mal_loss
 
 MIB = 1024 ** 2
 MODEL_INPUTS = ("user_feats", "ad_feats", "mm_feats", "seq_feats")
+LR_SCHEDULES = ("constant", "cosine")
 
 
 def set_seed(seed: int, deterministic: bool = True):
@@ -34,9 +37,12 @@ def _forward(model, batch, device, amp):
 
 
 @torch.inference_mode()
-def evaluate(model, dataset, device, amp=False):
+def evaluate(model, dataset, device, amp=False, *, predictions_path=None):
     model.eval()
-    views = [view for view in model.views if view != "cartesian"]
+    views = [view for view in model.views if view not in CAT_VIEW_CLASSES]
+    export_views = {"last", model.main_view} if predictions_path is not None else set()
+    if not export_views.issubset(views):
+        raise ValueError("Validation prediction export requires last-click and main-view logits")
     users = []
     labels = {view: [] for view in views}
     probabilities = {view: [] for view in views}
@@ -47,10 +53,18 @@ def evaluate(model, dataset, device, amp=False):
             labels[view].append(batch["labels_bin"][view].numpy().astype(np.int8))
             probabilities[view].append(logits[view].float().softmax(dim=1)[:, 1].cpu().numpy())
     all_users = np.concatenate(users)
-    return {
-        view: evaluate_predictions(all_users, np.concatenate(labels[view]), np.concatenate(probabilities[view]))
-        for view in views
-    }
+    export = {"user_group_id": all_users.astype(np.int64, copy=False)} if export_views else {}
+    metrics = {}
+    for view in views:
+        targets = np.concatenate(labels[view])
+        probs = np.concatenate(probabilities[view])
+        metrics[view] = evaluate_predictions(all_users, targets, probs)
+        if view in export_views:
+            export[f"labels_{view}"] = targets
+            export[f"probs_{view}"] = probs
+    if predictions_path is not None:
+        np.savez_compressed(predictions_path, **export)
+    return metrics
 
 
 def peak_memory(device):
@@ -74,7 +88,7 @@ class MALTrainer:
 
     def __init__(
         self, model, device, writer, *, lr, lamda, amp=False, emb_lr_mult=10.0,
-        warmup_ratio=0.05, log_every=100,
+        warmup_ratio=0.05, log_every=100, lr_schedule="constant", min_lr_ratio=0.05, weight_mode="none",
     ):
         self.model = model
         self.device = device
@@ -83,18 +97,36 @@ class MALTrainer:
         self.amp = amp
         self.warmup_ratio = warmup_ratio
         self.log_every = log_every
+        self.lr_schedule = lr_schedule
+        self.min_lr_ratio = min_lr_ratio
+        self.weight_mode = weight_mode
         self.optimizer = torch.optim.Adam([
             {"params": model.embedding_parameters(), "lr": lr * emb_lr_mult},
             {"params": model.dense_parameters(), "lr": lr},
         ])
         self.scaler = torch.amp.GradScaler("cuda", enabled=amp)
 
-    def train(self, dataset):
-        total_steps = len(dataset)
+    def _scheduler(self, total_steps):
         warmup_steps = max(1, int(total_steps * self.warmup_ratio))
+        if self.lr_schedule == "cosine":
+            warmup_steps = min(warmup_steps, total_steps - 1)
+
+            def lr_factor(step):
+                if step == 0:
+                    return 0.0001
+                if step <= warmup_steps:
+                    return 0.0001 + (1.0 - 0.0001) * (step / warmup_steps)
+                progress = (step - warmup_steps) / (total_steps - warmup_steps)
+                return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * (1.0 + math.cos(math.pi * progress)) / 2
+
+            return LambdaLR(self.optimizer, lr_factor)
         warmup = LinearLR(self.optimizer, start_factor=0.0001, total_iters=warmup_steps)
         constant = ConstantLR(self.optimizer, factor=1.0)
-        scheduler = SequentialLR(self.optimizer, [warmup, constant], [warmup_steps])
+        return SequentialLR(self.optimizer, [warmup, constant], [warmup_steps])
+
+    def train(self, dataset):
+        total_steps = len(dataset)
+        scheduler = self._scheduler(total_steps)
 
         self.model.train()
         started = perf_counter()
@@ -103,9 +135,14 @@ class MALTrainer:
             self.optimizer.zero_grad(set_to_none=True)
             logits = _forward(self.model, batch, self.device, self.amp)
             labels = {view: targets.to(self.device) for view, targets in batch["labels_bin"].items()}
+            weights = None
+            if self.weight_mode != "none":
+                weights = build_sample_weights(
+                    labels, batch["labels_weight"], self.model.main_view, self.model.aux_views, self.weight_mode,
+                )
             with torch.amp.autocast("cuda", enabled=self.amp):
                 loss, main_loss, aux_losses = compute_mal_loss(
-                    logits, labels, self.model.main_view, self.model.aux_views, self.lamda
+                    logits, labels, self.model.main_view, self.model.aux_views, self.lamda, sample_weights=weights,
                 )
             self.scaler.scale(loss).backward()
             scale = self.scaler.get_scale()

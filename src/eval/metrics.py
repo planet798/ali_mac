@@ -16,23 +16,26 @@ def compute_gauc(
     if not labels.size:
         return 0.0, 0, 0
 
-    order = np.argsort(user_group_ids)
-    users = user_group_ids[order]
-    labels, probs = labels[order], probs[order]
-    starts = np.r_[0, np.flatnonzero(users[1:] != users[:-1]) + 1]
-    sizes = np.diff(starts, append=labels.size)
-    positives = np.add.reduceat(labels, starts, dtype=np.int64)
-    valid = np.flatnonzero((positives > 0) & (positives < sizes))
-    valid_clicks = int(sizes[valid].sum())
+    _, users, sizes = np.unique(user_group_ids, return_inverse=True, return_counts=True)
+    positives = np.bincount(users, weights=labels, minlength=sizes.size)
+    valid = (positives > 0) & (positives < sizes)
+    sizes, positives = sizes[valid], positives[valid]
+    valid_clicks = int(sizes.sum())
     if valid_clicks == 0:
         return 0.0, 0, 0
 
-    weighted_auc = 0.0
-    for group in valid:
-        start, size = starts[group], sizes[group]
-        group_slice = slice(start, start + size)
-        weighted_auc += size * roc_auc_score(labels[group_slice], probs[group_slice])
-    return float(weighted_auc / valid_clicks), int(valid.size), valid_clicks
+    keep = valid[users]
+    users, labels, probs = users[keep], labels[keep], probs[keep]
+    order = np.lexsort((probs, users))
+    users, labels, probs = users[order], labels[order], probs[order]
+    starts = np.cumsum(sizes) - sizes
+    positions = np.arange(1, valid_clicks + 1) - np.repeat(starts, sizes)
+    ties = np.r_[0, np.flatnonzero((users[1:] != users[:-1]) | (probs[1:] != probs[:-1])) + 1]
+    tie_ends = np.r_[ties[1:], valid_clicks]
+    ranks = np.repeat((positions[ties] + positions[tie_ends - 1]) * 0.5, tie_ends - ties)
+    rank_sums = np.add.reduceat(ranks * labels, starts)
+    aucs = (rank_sums - positives * (positives + 1) / 2) / (positives * (sizes - positives))
+    return float(np.sum(aucs * sizes) / valid_clicks), sizes.size, valid_clicks
 
 
 def compute_logloss(labels: np.ndarray, probs: np.ndarray, eps: float = 1e-7) -> float:

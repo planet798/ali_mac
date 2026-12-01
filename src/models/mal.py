@@ -24,10 +24,13 @@ class AttributionFusion(nn.Module):
         main = view_inputs[main_view]
         for i, (project, fuse) in enumerate(zip((tower.fc2, tower.fc3, tower.fc4), self.layers)):
             residual = project(main)
-            joined = torch.cat([residual, *(hidden[i] for hidden in activations)], dim=-1)
+            joined = self._join(i, residual, [hidden[i] for hidden in activations])
             main = (fuse(joined) + residual).relu()
         logits[main_view] = tower.fc5(main)
         return logits
+
+    def _join(self, index, residual, aux):
+        return torch.cat([residual, *aux], dim=-1)
 
 
 class NATAL(ShareBottom):

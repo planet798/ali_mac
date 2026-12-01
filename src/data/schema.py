@@ -6,6 +6,7 @@ AD_COLS = [f"ad_feat{i}" for i in range(6)] + [f"context_feat{i}" for i in range
 SEQ_COLS = [f"ad_feat{i}_seq" for i in range(3)]
 MM_COLS = ["mm_feat0_seq", "mm_feat1_seq"]
 LABEL_COLS = ["last", "first", "mta", "linear"]
+CAT_VIEW_CLASSES = {"cartesian": 16, "cartesian9": 9}
 SEQ_TO_AD_COL = dict(zip(SEQ_COLS, AD_COLS[:3]))
 SEQ_LEN = 20
 PAD_TOKEN = "f0661c2a7c52"

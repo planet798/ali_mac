@@ -16,7 +16,7 @@ from src.data.dataset import MACStreamingDataset, encode_raw_batch
 from src.data.encoded_dataset import ENCODED_SCHEMA, MACEncodedDataset
 from src.data.encoder import FeatureEncoder
 from src.data.schema import AD_COLS, LABEL_COLS, MM_COLS, PAD_TOKEN, SEQ_COLS, USER_COLS
-from src.models import MODEL_REGISTRY, build_model
+from src.models import PYMAL_MODELS, build_model
 from src.training.losses import build_cat_labels, compute_mal_loss
 
 STATIC_COLS = USER_COLS + AD_COLS
@@ -46,7 +46,7 @@ def inputs():
 
 
 @pytest.mark.parametrize(("name", "main", "aux"), [
-    *((name, "last", AUX_VIEWS) for name in MODEL_REGISTRY),
+    *((name, "last", AUX_VIEWS) for name in PYMAL_MODELS),
     ("NATAL", "first", ("last",)), ("MoAE", "first", ("last",)),
     ("NATAL", "last", ()), ("MoAE", "last", ()),
 ])
@@ -75,7 +75,7 @@ def test_model_logits_and_gradients(name, main, aux, inputs):
         assert table.weight.grad[0].count_nonzero() > 0
 
 
-@pytest.mark.parametrize("name", MODEL_REGISTRY)
+@pytest.mark.parametrize("name", PYMAL_MODELS)
 def test_matches_official_pymal_forward(name, inputs, monkeypatch):
     reference = Path(__file__).resolve().parents[1] / "reference/PyMAL"
     if not (reference / "model" / f"{name}.py").is_file():

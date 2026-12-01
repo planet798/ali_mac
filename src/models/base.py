@@ -5,7 +5,7 @@ from itertools import chain
 import torch
 from torch import nn
 
-from src.data.schema import AD_COLS, SEQ_COLS, USER_COLS
+from src.data.schema import AD_COLS, CAT_VIEW_CLASSES, SEQ_COLS, USER_COLS
 
 from .components import CrossAttentionLayer, DeepSetLevelEmbedding, ExpertNet, MACEmbeddingTable, ViewTower
 
@@ -31,20 +31,25 @@ class MACBackbone(nn.Module):
         """Return normalized [B, 19 * D + 32] features ([B, 336] with D=16)."""
         users, ads, seqs = self.embeddings(user_feats, ad_feats, seq_feats)
         flattened_ads = ads.flatten(start_dim=1).unsqueeze(1)
+        attention, similarity = self._history_features(flattened_ads, seqs, mm_feats, seq_feats)
+        fused = torch.cat([users.flatten(1), flattened_ads.squeeze(1), *attention, similarity], dim=1)
+        return self.fused_norm(fused)
+
+    def _history_features(self, flattened_ads, seqs, mm_feats, seq_feats):
         attention = []
         for i, (projection, layer) in enumerate(zip(self.query_projections, self.cross_attention)):
             history = seqs[:, i]
             attention.append(layer(projection(flattened_ads), history, history).squeeze(1))
         similarity = self.picture(mm_feats[:, 0]) + self.text(mm_feats[:, 1])
-        fused = torch.cat([users.flatten(1), flattened_ads.squeeze(1), *attention, similarity], dim=1)
-        return self.fused_norm(fused)
+        return attention, similarity
 
     def embedding_parameters(self):
         return self.embeddings.parameters()
 
     def dense_parameters(self):
-        return chain.from_iterable(
-            module.parameters() for module in self.children() if module is not self.embeddings
+        return chain(
+            self.parameters(recurse=False),
+            *(module.parameters() for module in self.children() if module is not self.embeddings),
         )
 
 
@@ -63,7 +68,7 @@ class BASE(MACBackbone):
         self.aux_views = tuple(aux_views) if self.supports_aux_views else ()
         self.views = (*self.aux_views, main_view)
         self.towers = nn.ModuleDict({
-            view: ViewTower(out_dim=16 if view == "cartesian" else 2) for view in self.views
+            view: ViewTower(out_dim=CAT_VIEW_CLASSES.get(view, 2)) for view in self.views
         })
         if self._uses_shared_expert:
             self.expert = ExpertNet(self.fused_dim, EXPERT_DIM)

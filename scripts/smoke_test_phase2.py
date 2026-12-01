@@ -18,7 +18,7 @@ from scripts.prepare_encoded_shards import prepare_shards
 from src.data.dataset import MACStreamingDataset
 from src.data.encoded_dataset import MACEncodedDataset
 from src.data.encoder import FeatureEncoder
-from src.models import MODEL_REGISTRY
+from src.models import PYMAL_MODELS
 from src.training.trainer import peak_memory
 
 BATCHES_PER_SPLIT = 5
@@ -100,7 +100,7 @@ def main():
             f" {'Val LL':>9} {'Val PCOC':>9} {'Val QECE':>9} {'GPU MiB':>16} {'RSS MiB':>9} {'Samples/s':>11}",
             flush=True,
         )
-        for name in MODEL_REGISTRY:
+        for name in PYMAL_MODELS:
             metrics = smoke_model(name, config_path, f"{directory.name.removeprefix('tmp_')}_{name}")
             train, val = metrics["train"], metrics["validation"]["last"]
             gpu = f"{metrics['peak_gpu_allocated_mib']:.2f}/{metrics['peak_gpu_reserved_mib']:.2f}"

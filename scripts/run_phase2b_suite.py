@@ -51,10 +51,10 @@ RUNS = (
 )
 
 
-def read_completed_metrics(directory):
+def read_completed_metrics(directory, main_view="last"):
     try:
         metrics = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
-        score = metrics["validation"]["last"]["gauc"]
+        score = metrics["validation"][main_view]["gauc"]
     except (FileNotFoundError, ValueError, TypeError, KeyError):
         return None
     return metrics if type(score) in (int, float) and 0 <= score <= 1 else None
@@ -86,7 +86,7 @@ def _command(args, experiment, run_name):
     return command
 
 
-def _expected_settings(command):
+def _expected_settings(command, extra_keys=()):
     from scripts import train
     from src.data.encoder import FeatureEncoder
 
@@ -100,7 +100,8 @@ def _expected_settings(command):
     for key in ("train_shards", "val_shards"):
         if not config.get(key) or any(Path(name).name.lower() == "test.parquet" for name in config[key]):
             parser.error(f"{key} must contain training-day shards only")
-    return protocol_values(config) | {key: config[key] for key in ("model", "main_view", "aux_views", "lamda")}
+    keys = ("model", "main_view", "aux_views", "lamda", *extra_keys)
+    return protocol_values(config) | {key: config[key] for key in keys}
 
 
 def _check_protocol(directory, expected):
@@ -117,15 +118,16 @@ def _check_protocol(directory, expected):
         )
 
 
-def _mirror_run(source, target, sync_ckpt):
+def _mirror_run(source, target, main_view, artifacts):
     target.mkdir(parents=True, exist_ok=True)
-    if read_completed_metrics(target) is None:
+    complete = read_completed_metrics(target, main_view) is not None
+    if not complete:
         copy_atomic(source / "config.yaml", target / "config.yaml")
-        if sync_ckpt and (source / "model.pt").is_file():
-            copy_atomic(source / "model.pt", target / "model.pt")
+    for name in artifacts:
+        if (source / name).is_file() and (not complete or not (target / name).is_file()):
+            copy_atomic(source / name, target / name)
+    if not complete:
         copy_atomic(source / "metrics.json", target / "metrics.json")
-    elif sync_ckpt and (source / "model.pt").is_file() and not (target / "model.pt").is_file():
-        copy_atomic(source / "model.pt", target / "model.pt")
 
 
 def _archive_interrupted(directory, results_dir):
@@ -178,16 +180,20 @@ def _print_command(command):
 
 
 def _run_suite(args):
-    local_root = args.results_dir / "experiments"
-    sync_root = args.sync_dir / "experiments" if args.sync_dir else None
     plans = {run.name: _command(args, run, run.name) for run in RUNS}
     settings = {name: _expected_settings(command) for name, command in plans.items()}
+    return execute_plans(args, plans, settings, artifacts=("model.pt",) if args.sync_ckpt else ())
+
+
+def execute_plans(args, plans, settings, *, artifacts=()):
+    local_root = args.results_dir / "experiments"
+    sync_root = args.sync_dir / "experiments" if args.sync_dir else None
     completed = set()
     synced = set()
     for name, expected in settings.items():
         for base, known in ((local_root, completed), (sync_root, synced)):
             if base is not None and (not args.dry_run or args.resume or args.sync_dir):
-                if read_completed_metrics(base / name) is not None:
+                if read_completed_metrics(base / name, expected["main_view"]) is not None:
                     _check_protocol(base / name, expected)
                     known.add(name)
 
@@ -196,17 +202,22 @@ def _run_suite(args):
         prefix = f"[{index}/{len(selected)}]"
         directory = local_root / name
         sync = sync_root / name if sync_root else None
+        expected = settings[name]
+        main_view = expected["main_view"]
+        needs_predictions = expected.get("save_val_preds", False)
         if name in synced or (args.resume and name in completed):
             print(f"{prefix} {name} complete. {'Would skip' if args.dry_run else 'Skipping'} training.", flush=True)
             if not args.dry_run and sync:
                 if name in completed:
-                    _mirror_run(directory, sync, args.sync_ckpt)
-                    if args.sync_ckpt:
-                        _mirror_run(sync, directory, True)
+                    _mirror_run(directory, sync, main_view, artifacts)
+                    if artifacts:
+                        _mirror_run(sync, directory, main_view, artifacts)
                 else:
                     if directory.exists():
                         _archive_interrupted(directory, args.results_dir)
-                    _mirror_run(sync, directory, args.sync_ckpt)
+                    _mirror_run(sync, directory, main_view, artifacts)
+                if needs_predictions and "val_preds.npz" in artifacts and not (sync / "val_preds.npz").is_file():
+                    print(f"{prefix} {name} has no saved predictions to sync", file=sys.stderr, flush=True)
             continue
         if args.dry_run:
             _print_command(plans[name])
@@ -221,11 +232,13 @@ def _run_suite(args):
         if result.returncode:
             print(f"{prefix} {name} failed (exit {result.returncode})", file=sys.stderr, flush=True)
             return result.returncode
-        if read_completed_metrics(directory) is None:
+        if read_completed_metrics(directory, main_view) is None:
             raise ValueError(f"{name} finished without valid validation metrics")
-        _check_protocol(directory, settings[name])
+        _check_protocol(directory, expected)
+        if needs_predictions and not (directory / "val_preds.npz").is_file():
+            raise ValueError(f"{name} finished without the requested validation predictions")
         if sync:
-            _mirror_run(directory, sync, args.sync_ckpt)
+            _mirror_run(directory, sync, main_view, artifacts)
         print(f"{prefix} Finished {name}" + (f" and synced to {sync}" if sync else ""), flush=True)
     return 0
 
