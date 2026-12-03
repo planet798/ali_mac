@@ -4,6 +4,7 @@ numpy==2.2.6
 pandas==2.3.3
 pyarrow==22.0.0
 scikit-learn==1.7.2
+matplotlib==3.10.7
 huggingface_hub==1.1.7
 tensorboard==2.20.0
 PyYAML==6.0.3

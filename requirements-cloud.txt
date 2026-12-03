@@ -4,5 +4,6 @@ psutil
 huggingface_hub
 tensorboard
 scikit-learn
+matplotlib
 tqdm
 pytest
